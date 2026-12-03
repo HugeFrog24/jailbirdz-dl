@@ -315,6 +315,14 @@ def collect_urls(video_map: dict[str, Any]) -> list[str]:
     return urls
 
 
+def pending_size(
+    pending: list[str], sizes: dict[str, int | None]
+) -> tuple[int, int]:
+    """Return (bytes of known size, count of unknown size) for the URLs to download."""
+    known = [s for s in (sizes.get(u) for u in pending) if s is not None]
+    return sum(known), len(pending) - len(known)
+
+
 def build_url_title_map(video_map: dict[str, Any]) -> dict[str, str]:
     url_title = {}
     for entry in video_map.values():
@@ -480,22 +488,31 @@ def main() -> None:
     }
 
     newly_fetched: dict[str, int | None] = {}
-    uncached_pending = [u for u in pending if u not in cached_sizes and not is_hls_url(u)]
+    # HLS streams have no size to probe: it is only known once downloaded.
+    probeable = [u for u in pending if not is_hls_url(u)]
+    uncached_pending = [u for u in probeable if u not in cached_sizes]
     session = make_session()
+    remote_sizes: dict[str, int | None] = dict(cached_sizes)
     if uncached_pending:
         print(
-            f"\n[+] Fetching remote file sizes ({len(uncached_pending)} uncached, {len(pending) - len(uncached_pending)} cached)…"
+            f"\n[+] Fetching remote file sizes ({len(uncached_pending)} uncached, {len(probeable) - len(uncached_pending)} cached)…"
         )
         fetched_pending = fetch_sizes(uncached_pending, workers=20, url_referers=url_referers)
         newly_fetched.update(fetched_pending)
-        remote_sizes: dict[str, int | None] = {**cached_sizes, **fetched_pending}
+        remote_sizes.update(fetched_pending)
+    elif probeable:
+        print(f"\n[+] All {len(probeable)} pending sizes cached — skipping probe.")
     else:
-        print(f"\n[+] All {len(pending)} pending sizes cached — skipping probe.")
-        remote_sizes = dict(cached_sizes)
+        print("\n[+] No pending sizes to probe.")
 
-    sized = {u: s for u, s in remote_sizes.items() if s is not None}
-    total_bytes = sum(sized.values())
-    print(f"[+] Download size: {fmt_size(total_bytes)} across {len(pending)} files")
+    known_bytes, unknown = pending_size(pending, remote_sizes)
+    if unknown:
+        print(
+            f"[+] Download size: {fmt_size(known_bytes)} for {len(pending) - unknown} of "
+            f"{len(pending)} files ({unknown} of unknown size)"
+        )
+    else:
+        print(f"[+] Download size: {fmt_size(known_bytes)} across {len(pending)} files")
 
     already_sizes: dict[str, int | None] = {}
     already_to_verify = [u for u in already if not is_hls_url(u)]
